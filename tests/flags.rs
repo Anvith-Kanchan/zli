@@ -204,3 +204,37 @@ fn optional_value_distinguishes_default_and_empty() {
     assert_eq!(opt.replace("new".into()), "default");
     assert_eq!(opt.get(), "new");
 }
+
+#[test]
+fn env_name_collisions_follow_registration_order() {
+    let mut f = Flags::new(["app"]);
+    let first = f.string("", &["first", "log.level"]);
+    let second = f.string("", &["log-level"]);
+    f.parse_with_env(
+        ParseOptions::from_env("app"),
+        vars([("APP_LOG_LEVEL", "info")]),
+    )
+    .unwrap();
+    assert_eq!(first.get(), "info");
+    assert_eq!(second.source(), Source::Default);
+
+    let third = f.int(0, &["listen_port"]);
+    f.parse_with_env(
+        ParseOptions::from_env("app"),
+        vars([("APP_LISTEN_PORT", "80")]),
+    )
+    .unwrap();
+    assert_eq!(third.get(), 80);
+}
+
+#[test]
+fn grouped_unicode_names_and_attached_values() {
+    let mut f = Flags::new(["app", "-éé名=hé_llo", "--log_level=debug_mode"]);
+    let count = f.int_counter(0, &["é"]);
+    let name = f.string("", &["名"]);
+    let level = f.string("", &["log-level"]);
+    f.parse().unwrap();
+    assert_eq!(count.get(), 2);
+    assert_eq!(name.get(), "hé_llo");
+    assert_eq!(level.get(), "debug_mode");
+}

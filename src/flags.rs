@@ -1,6 +1,7 @@
 #![doc = include_str!("../flag.md")]
 //! Typed, interspersed command-line options.
 use std::{
+    borrow::Cow,
     cell::{Cell, RefCell},
     collections::HashMap,
     fmt,
@@ -169,8 +170,13 @@ impl Definition {
     }
 }
 
-fn normalize(s: &str) -> String {
-    s.trim_start_matches('-').replace('_', "-")
+fn normalize(s: &str) -> Cow<'_, str> {
+    let name = s.trim_start_matches('-');
+    if name.contains('_') {
+        Cow::Owned(name.replace('_', "-"))
+    } else {
+        Cow::Borrowed(name)
+    }
 }
 fn env_name(s: &str) -> String {
     s.chars()
@@ -245,7 +251,6 @@ pub struct Flags {
     pub args: Vec<String>,
     defs: Vec<Definition>,
     names: HashMap<String, usize>,
-    env: HashMap<String, usize>,
     optional: bool,
     pub(crate) profiles: Option<(Flag<String>, Flag<String>)>,
 }
@@ -261,9 +266,8 @@ impl Flags {
         Self {
             program,
             args: args.collect(),
-            defs: vec![],
-            names: HashMap::new(),
-            env: HashMap::new(),
+            defs: Vec::with_capacity(6),
+            names: HashMap::with_capacity(12),
             optional: false,
             profiles: None,
         }
@@ -317,8 +321,7 @@ impl Flags {
         for raw in names {
             let name = normalize(raw);
             assert!(!name.is_empty() && !name.contains('='), "invalid flag name");
-            self.env.entry(env_name(&name)).or_insert(id);
-            self.names.entry(name).or_insert(id);
+            self.names.entry(name.into_owned()).or_insert(id);
         }
         let value = Rc::new(RefCell::new(default));
         let source = Rc::new(Cell::new(Source::Default));
@@ -433,6 +436,13 @@ impl Flags {
         } else {
             format!("{}_", prefix.trim_end_matches('_').to_uppercase())
         };
+        // Only environment-aware passes need this second index. Distinct
+        // aliases can normalize to one variable. First registration wins.
+        let mut env = HashMap::with_capacity(self.names.len());
+        for (alias, &id) in &self.names {
+            let entry = env.entry(env_name(alias)).or_insert(id);
+            *entry = (*entry).min(id);
+        }
         let mut unknown = vec![];
         for (key, val) in vars {
             let key = key.to_uppercase().replace('-', "_");
@@ -442,7 +452,7 @@ impl Flags {
             if name.len() < 2 {
                 continue;
             }
-            let Some(&id) = self.env.get(name) else {
+            let Some(&id) = env.get(name) else {
                 unknown.push(key);
                 continue;
             };
@@ -467,18 +477,19 @@ impl Flags {
         let (name, inline) = arg
             .split_once('=')
             .map_or((arg, None), |(k, v)| (k, Some(v)));
-        if let Some(&id) = self.names.get(&normalize(name)) {
+        if let Some(&id) = self.names.get(normalize(name).as_ref()) {
             return Some(vec![(id, inline)]);
         }
         if arg.starts_with("--") {
             return None;
         }
         let mut group = vec![];
-        let mut chars = arg[1..].chars();
-        while let Some(c) = chars.next() {
-            let id = *self.names.get(&c.to_string())?;
+        let mut tail = &arg[1..];
+        while let Some(c) = tail.chars().next() {
+            let (short, rest) = tail.split_at(c.len_utf8());
+            let id = *self.names.get(short)?;
+            tail = rest;
             if self.defs[id].takes_value() {
-                let tail = chars.as_str();
                 group.push((
                     id,
                     (!tail.is_empty()).then(|| tail.strip_prefix('=').unwrap_or(tail)),
@@ -493,6 +504,10 @@ impl Flags {
         self.parse_with(ParseOptions::default())
     }
     pub fn parse_with(&mut self, opt: ParseOptions<'_>) -> Result<(), FlagError> {
+        // vars_os() snapshots the whole environment even if never iterated.
+        if opt.env_prefix.is_none() {
+            return self.parse_with_env(opt, std::iter::empty());
+        }
         self.parse_with_env(
             opt,
             std::env::vars_os()

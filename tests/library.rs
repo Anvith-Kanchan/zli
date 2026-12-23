@@ -215,3 +215,50 @@ fn line_editing_history() {
     assert_eq!(editor.history().len(), 100);
     assert_eq!(&editor.history()[0], "line 5");
 }
+
+#[test]
+fn sgr_scanner_matches_previous_regex() {
+    let reference = regex::Regex::new(r"\x1b\[[0-9;:]*m").unwrap();
+    let parts = [
+        "",
+        "abc",
+        "नमस्ते",
+        "🙂",
+        "\x1b",
+        "\x1b[",
+        "\x1b[m",
+        "\x1b[0m",
+        "\x1b[4:3m",
+        "\x1b[38;2;1;2;3m",
+        "\x1b[1;2",
+        "\x1b[?25l",
+        "\x1b[2K",
+        "\x1b[1;2\x1b[0m",
+        "\x1b[1;2ém",
+        "\x1b]0;title\x07",
+        "m",
+    ];
+    let long_text = "🌿".repeat(40);
+    for a in parts {
+        for b in parts {
+            for suffix in ["", long_text.as_str()] {
+                let input = format!("{a}{suffix}{b}");
+                assert_eq!(
+                    decolor(&input),
+                    reference.replace_all(&input, ""),
+                    "{input:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn sgr_serialization_covers_the_full_palette() {
+    for i in 0..=255 {
+        let style = UNDERCURL | OVERLINE | color256(i) | rgb(255, i, 0).bg();
+        let prefix = format!("\x1b[4:3;53;38;5;{i};48;2;255;{i};0m");
+        assert_eq!(style.escape(true), prefix);
+        assert_eq!(style.paint("λ", true), format!("{prefix}λ\x1b[0m"));
+    }
+}

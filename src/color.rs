@@ -1,10 +1,8 @@
 //! Composable SGR attributes. The packed representation matches zli's 64-bit layout.
-use regex::Regex;
 use std::{
     fmt,
     io::{self, IsTerminal, Write},
     ops::BitOr,
-    sync::LazyLock,
 };
 
 #[derive(Debug, Copy, Clone, Default, PartialEq, Eq, Hash)]
@@ -126,31 +124,45 @@ impl Color {
         if self == RESET {
             return "\x1b[0m".into();
         }
-        let mut codes = Vec::new();
-        for (i, code) in ["1", "2", "3", "4", "4:3", "53", "7", "8", "9"]
+        let mut out = String::with_capacity(24);
+        self.push_escape(&mut out);
+        out
+    }
+
+    // Append directly so paint can share a single allocation with its text.
+    fn push_escape(self, out: &mut String) {
+        use fmt::Write as _;
+        out.push_str("\x1b[");
+        let start = out.len();
+        for (i, code) in ["1;", "2;", "3;", "4;", "4:3;", "53;", "7;", "8;", "9;"]
             .iter()
             .enumerate()
         {
             if self.0 & (1 << i) != 0 {
-                codes.push(code.to_string())
+                out.push_str(code);
             }
         }
         for (shift, offset, base) in [(0, COLOR_OFFSET_FG, 30), (3, COLOR_OFFSET_BG, 40)] {
             let v = (self.0 >> offset) & MASK;
             match (self.0 >> shift) & MODES {
-                BASIC => codes.push((base + v + if v >= 8 { 52 } else { 0 }).to_string()),
-                INDEXED => codes.push(format!("{};5;{v}", base + 8)),
-                RGB => codes.push(format!(
-                    "{};2;{};{};{}",
+                BASIC => write!(out, "{};", base + v + if v >= 8 { 52 } else { 0 }),
+                INDEXED => write!(out, "{};5;{v};", base + 8),
+                RGB => write!(
+                    out,
+                    "{};2;{};{};{};",
                     base + 8,
                     v & 255,
                     (v >> 8) & 255,
                     v >> 16
-                )),
-                _ => {}
+                ),
+                _ => continue,
             }
+            .expect("writing to a String cannot fail");
         }
-        format!("\x1b[{}m", codes.join(";"))
+        if out.len() > start {
+            out.pop(); // trailing separator
+        }
+        out.push('m');
     }
     pub fn paint(self, text: &str, enabled: bool) -> String {
         if !enabled || self == RESET {
@@ -159,7 +171,11 @@ impl Color {
         if self.0 & COLOR_ERROR.0 != 0 {
             return format!("(zli.Color ERROR invalid hex color){text}");
         }
-        format!("{}{text}\x1b[0m", self.escape(true))
+        let mut out = String::with_capacity(text.len() + 28);
+        self.push_escape(&mut out);
+        out.push_str(text);
+        out.push_str("\x1b[0m");
+        out
     }
 }
 impl fmt::Display for Color {
@@ -176,7 +192,41 @@ pub fn colorf(text: impl fmt::Display, c: Color) -> io::Result<()> {
 pub fn colorln(text: &str, c: Color) -> io::Result<()> {
     writeln!(io::stdout(), "{}", colorize(text, c))
 }
+
+/// Strip SGR codes only. Keep other terminal controls and incomplete sequences.
 pub fn decolor(text: &str) -> String {
-    static SGR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\x1b\[[0-9;:]*m").unwrap());
-    SGR.replace_all(text, "").into_owned()
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(bytes.len());
+    let mut start = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] != 0x1b {
+            let Some(offset) = text[i..].find('\x1b') else {
+                break;
+            };
+            i += offset;
+        }
+        let esc = i;
+        i += 1;
+        if bytes.get(i) != Some(&b'[') {
+            continue;
+        }
+        i += 1;
+        // ASCII digits, colon and semicolon form a contiguous range.
+        while matches!(bytes.get(i), Some(b'0'..=b';')) {
+            i += 1;
+        }
+        if bytes.get(i) == Some(&b'm') {
+            // Both slice boundaries are next to ASCII, even in UTF-8 text.
+            if start < esc {
+                out.push_str(&text[start..esc]);
+            }
+            i += 1;
+            start = i;
+        }
+    }
+    if start < bytes.len() {
+        out.push_str(&text[start..]);
+    }
+    out
 }
