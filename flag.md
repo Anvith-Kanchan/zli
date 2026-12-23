@@ -1,62 +1,75 @@
-Rationale for writing new flag parsing stuff.
+# Parsing arguments with zli
 
-The Go standard package has some annoying properties:
+Register options on a mutable `Flags` value. Each registration returns an
+owned `Flag<T>`. Read it with `get()`, check presence with `is_set()`, and
+use `source()` to tell defaults, the environment and the command line apart.
 
-- It stops parsing flags at the first non-flag argument:
+| Registration | Value | Repeated occurrences |
+| --- | --- | --- |
+| `bool` | bool | Set to true |
+| `int_counter` | isize | Increment for every occurrence |
+| `int`, `int32`, `int64` | isize, i32, i64 | Reject duplicates by default |
+| `float64`, `string` | f64, String | Reject duplicates by default |
+| `int_list`, `string_list` | Vec of isize or String | Append in order |
 
-      prog -v test     Works as expected
-      prog test -v     Stops parsing at "test" and "-v" is added to flag.Args()
+## Syntax
 
-  I don't really like that. If I write `foo bar` then I want to be able to
-  quickly add `-v` as `foo bar -v` without having to edit the commandline to put
-  it as `foo -v bar`. Tools like "go test" contain some special hackery  to work
-  around this, so "go test -v" works.
+- Single and double dashes both work for named flags. Hyphens and underscores
+  are interchangeable in names. Names are case sensitive.
+- Exact names win over groups. Only a single dash permits grouping. With
+  switches `a` and `b` and integer `w`, `-abw80` means `-a -b -w 80`.
+- Values can follow a space or an equals sign. Use `-w=-1` for a negative
+  number. Integers support separators, binary, octal and hexadecimal prefixes.
+- A single dash is a value or a positional argument. A double dash ends
+  parsing. Other positional arguments may appear anywhere.
+- `optional()` affects just the next registration. A bare optional flag keeps
+  its value. An explicit `--name=` provides an empty string. As in the Go
+  parser, a subsequent flag is never consumed as a separate value.
+- Set `allow_multiple` to accept repeated scalar flags and keep the latest
+  supplied value. For lists, the first CLI value replaces any inherited list.
+  `strings_split(",")` also splits and trims comma-separated items.
 
-  You can still use `--` if you want to stop flag parsing: `foo -- bar -v`.
+## Defaults from the environment
 
-- Awkward to see if a flag wasn't given at all vs. whether someone passed an
-  empty string. This is useful sometimes. You also can't make a flag optional,
-  (i.e. have `-opt` and `-opt value` both work).
+```rust
+use zli::{Flags, ParseOptions};
+let mut f = Flags::new(["example", "-v", "--port=9090"]);
+let port = f.int(80, &["port"]);
+let verbose = f.int_counter(0, &["v", "verbose"]);
+let tags = f.string_list(vec![], &["tag-list"]);
+let vars = [("APP_PORT".into(), "8080".into()), ("APP_TAG_LIST".into(), "a,b".into())];
+f.parse_with_env(ParseOptions::from_env("app"), vars)?;
+assert_eq!((port.get(), verbose.get()), (9090, 1));
+assert_eq!(tags.get(), ["a", "b"]);
+# Ok::<(), zli::FlagError>(())
+```
 
-- I don't like the automatic usage-generation (it looks ugly) and usage often
-  prints to stderr even when it really shouldn't (this is fixable, but many
-  people don't).
+Use `parse_with(ParseOptions::from_env("APP"))` for the real environment.
+Names longer than one character are eligible, including aliases. Punctuation
+becomes underscores. Boolean values accept an empty string, 1, t or true for
+enabled and 0, f or false for disabled. Environment lists split on commas.
+CLI counters start from zero when overriding an environment value.
+`FlagError::UnknownEnv` is reported after processing all valid options.
+Other errors can leave partially updated handles.
 
-- Awkward to add flag aliases (e.g. have both `-v` and `-verbose`).
+## Subcommands
 
-- `prog -ab` is interpreted as a single flag even when they're boolean flags,
-  instead of `prog -a -b`.
+```rust
+use zli::{Flags, ParseOptions};
+let mut f = Flags::new(["app", "-v", "ci", "--message=ready"]);
+let verbose = f.bool(false, &["v"]);
+f.parse_with(ParseOptions { allow_unknown: true, ..Default::default() })?;
+let cmd = f.shift_command(&["commit", "ci=commit", "checkout"])?;
+assert_eq!(cmd, "commit");
+let message = f.string("", &["m", "message"]);
+f.parse_with(ParseOptions::no_positional())?;
+assert!(verbose.get());
+assert_eq!(message.get(), "ready");
+# Ok::<(), zli::FlagError>(())
+```
 
-- You can't add flags more than once (and it won't give an error if you do!),
-  the last value is always used. So something like the "-v for verbose, -vv for
-  more verbose"-pattern or "-exclude foo -exclude bar" is hard.
-
-- `flag.StringVar(&s, ..)` requires declaring the variable first, and `s :=
-  flag.String(..)` means having pointers everywhere. Neither is great IMO.
-
-I looked at some existing libraries and there were always some things to my
-dislike.
-
-Note that the below isn't a full review, just a very short "why not?" list. Most
-of these packages are really not bad at all and I've used several of them with
-great success, and all of them also cover more use cases. Please don't take it
-as a "this sucks"-list.
-
-- https://github.com/jessevdk/go-flags<br>
-  Struct tag misuse, seems pretty complex.
-
-- https://github.com/spf13/cobra<br>
-  Has some specific assumptions (i.e. that you'll use subcommands), can be kinda
-  tricky to use, has weird caveats.
-
-- https://github.com/urfave/cli<br>
-  Need to make a struct.
-
-- https://github.com/peterbourgon/ff<br>
-  Front-end for flag which inherits all the problems.
-
-- https://github.com/alecthomas/kingpin<br>
-  Has quite a few dependencies; not entirely sure if I like the API.
-
-- https://github.com/alecthomas/kong<br>
-  Struct tag abuse.
+`shift()` pops the next token. `shift_command()` skips flag-shaped tokens
+and assignments and resolves unambiguous prefixes. Parse global options first
+when their values are separate tokens. `ParseOptions::positional(min, max)`
+treats zero as an unbounded maximum. Use `no_positional()` to reject all
+remaining arguments.

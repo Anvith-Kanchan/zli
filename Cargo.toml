@@ -1,0 +1,29 @@
+[package]
+name = "zli"
+version = "0.1.0"
+edition = "2024"
+description = "Command-line flags, styled output, terminal controls and testable I/O"
+license = "MIT"
+publish = false
+
+[features]
+profiling = ["dep:pprof", "dep:dhat", "dep:signal-hook"]
+
+[dependencies]
+crossterm = "0.29"
+terminal_size = "0.4"
+rpassword = "7"
+rustyline = { version = "17", default-features = false }
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+regex = "1"
+dhat = { version = "0.3", optional = true }
+
+[target.'cfg(unix)'.dependencies]
+signal-hook = { version = "0.3", optional = true }
+pprof = { version = "0.15", features = ["prost-codec"], optional = true }
+
+[dev-dependencies]
+tempfile = "3"
+
+[target.'cfg(unix)'.dev-dependencies]
+nix = { version = "0.30", features = ["term", "signal", "fs"] }
