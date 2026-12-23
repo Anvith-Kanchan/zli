@@ -118,3 +118,12 @@ fn cpu_recording() {
     assert!(!bytes.is_empty());
     Profile::decode(&bytes[..]).unwrap();
 }
+
+#[test]
+fn grep_reuses_lines_without_losing_cr_or_matches() {
+    let result = grep(&["--color=never", "^"], "one\r\n\né\r");
+    assert_eq!(result.stdout, "1:one\n2:\n3:é\r\n".as_bytes());
+    let result = grep(&["--color=always", "-o", "xy"], "a\nxy é xy\n");
+    let hit = "\x1b[35m2\x1b[0m:\x1b[31mxy\x1b[0m\n";
+    assert_eq!(result.stdout, hit.repeat(2).as_bytes());
+}

@@ -32,53 +32,73 @@ struct Search {
 impl Search {
     fn scan(&self, files: &[String], out: &mut dyn Write) -> io::Result<u8> {
         let mut status = 1;
+        let number = MAGENTA.escape(self.color);
+        let highlight = RED.escape(self.color);
+        let reset = RESET.escape(self.color);
+        let mut buf = String::new();
         for path in files {
             let input = input_or_file(path, false)
                 .map_err(|e| io::Error::new(e.kind(), format!("{path}: {e}")))?;
-            let mut header = false;
-            for (i, line) in BufReader::new(input).lines().enumerate() {
-                let line = line?;
-                let mut matches = self.pattern.find_iter(&line).peekable();
-                if matches.peek().is_none() {
+            let mut reader = BufReader::new(input);
+            let named = !matches!(path.as_str(), "-" | "");
+            let mut show_header = named && self.headers;
+            let prefix = if named && !self.headers {
+                format!("{path}:")
+            } else {
+                String::new()
+            };
+            let mut n = 0_u64;
+            loop {
+                buf.clear();
+                if reader.read_line(&mut buf)? == 0 {
+                    break;
+                }
+                n += 1;
+                // Match BufRead::lines, including a literal CR at EOF.
+                let line = match buf.strip_suffix('\n') {
+                    Some(s) => s.strip_suffix('\r').unwrap_or(s),
+                    None => buf.as_str(),
+                };
+                let mut matches = self.pattern.find_iter(line).peekable();
+                let matched = if self.only || self.color {
+                    matches.peek().is_some()
+                } else {
+                    self.pattern.is_match(line)
+                };
+                if !matched {
                     continue;
                 }
                 if self.quiet {
                     return Ok(0);
                 }
                 status = 0;
-                let mut prefix = String::new();
-                if !matches!(path.as_str(), "-" | "") {
-                    if self.headers {
-                        if !header {
-                            writeln!(out, "{}", (BOLD | UNDERLINE).paint(path, self.color))?;
-                            header = true
-                        }
-                    } else {
-                        prefix.push_str(path);
-                        prefix.push(':')
-                    }
+                if show_header {
+                    writeln!(out, "{}", (BOLD | UNDERLINE).paint(path, self.color))?;
+                    show_header = false;
                 }
-                prefix.push_str(&MAGENTA.paint(&(i + 1).to_string(), self.color));
-                prefix.push(':');
                 if self.only {
                     for m in matches {
-                        writeln!(out, "{prefix}{}", RED.paint(m.as_str(), self.color))?
+                        writeln!(
+                            out,
+                            "{prefix}{number}{n}{reset}:{highlight}{}{reset}",
+                            m.as_str()
+                        )?;
                     }
                 } else if self.color {
-                    write!(out, "{prefix}")?;
+                    write!(out, "{prefix}{number}{n}{reset}:")?;
                     let mut last = 0;
                     for m in matches {
                         write!(
                             out,
-                            "{}{}",
+                            "{}{highlight}{}{reset}",
                             &line[last..m.start()],
-                            RED.paint(m.as_str(), true)
+                            m.as_str()
                         )?;
                         last = m.end();
                     }
                     writeln!(out, "{}", &line[last..])?;
                 } else {
-                    writeln!(out, "{prefix}{line}")?
+                    writeln!(out, "{prefix}{n}:{line}")?;
                 }
             }
         }
